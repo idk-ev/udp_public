@@ -255,11 +255,18 @@ spec:
           securityContext:
             {{- include "udp.containerSecurityContext" (dict "ctx" . "override" .Values.cockpit.containerSecurityContext) | nindent 12 }}
           env:
-            # Das Image ist auf Compose vorbelegt (kurze Servicenamen). nginx
-            # wendet auf Namen, die es über den resolver auflöst, die
-            # search-Domains aus /etc/resolv.conf NICHT an – im Cluster müssen
-            # die Upstreams deshalb voll qualifiziert sein. Den Resolver selbst
-            # ermittelt der Entrypoint aus /etc/resolv.conf.
+            # The image defaults to Compose (short service names). Fully
+            # qualified here: an upstream nginx resolves at runtime (not
+            # pinned, see UDP_PIN_UPSTREAMS below) goes through its resolver,
+            # which does NOT apply the search domains of /etc/resolv.conf. The
+            # entrypoint takes the resolver itself from /etc/resolv.conf.
+            # A set cockpit.gatewayUpstream must be host:port – the same rule
+            # gui/docker/17-udp-upstreams.envsh enforces at container start.
+            {{- with .Values.cockpit.gatewayUpstream }}
+            {{- if not (regexMatch "^[0-9A-Za-z._-]+:[0-9]+$" (toString .)) }}
+            {{- fail (printf "cockpit.gatewayUpstream: %q must be host:port (e.g. apisix.other-namespace.svc.cluster.local:9080) – the cockpit container refuses anything else at start" (toString .)) }}
+            {{- end }}
+            {{- end }}
             - { name: UDP_GATEWAY_UPSTREAM, value: {{ .Values.cockpit.gatewayUpstream | default (printf "apisix.%s.svc.%s:9080" .Release.Namespace .Values.global.clusterDomain) | quote }} }
             # /abfahrten and /warnungen.ics: the connector service (Node-RED no
             # longer serves them). With connectors.enabled=false (only with
@@ -281,6 +288,22 @@ spec:
             {{- end }}
             {{- end }}
             - { name: UDP_CONNECTORS_UPSTREAM, value: {{ .Values.cockpit.connectorsUpstream | default (printf "connectors.%s.svc.%s:1880" .Release.Namespace .Values.global.clusterDomain) | quote }} }
+            # The chart's own Services are resolved once at container start,
+            # nginx proxies to their ClusterIP (17-udp-upstreams.envsh): no
+            # long-lived resolver socket in nginx, and the ClusterIP still
+            # balances every new connection over the current pods. Resolved at
+            # runtime as before: a set cockpit.gatewayUpstream/connectorsUpstream
+            # (may name an address that changes), the connector Service while
+            # connectors.enabled=false (it does not exist, the routes answer
+            # 502) and both with cockpit.pinUpstreams=false.
+            {{- $pinUpstreams := list }}
+            {{- if .Values.cockpit.pinUpstreams }}
+            {{- if not .Values.cockpit.gatewayUpstream }}{{ $pinUpstreams = append $pinUpstreams "UDP_GATEWAY_UPSTREAM" }}{{ end }}
+            {{- if and .Values.connectors.enabled (not .Values.cockpit.connectorsUpstream) }}{{ $pinUpstreams = append $pinUpstreams "UDP_CONNECTORS_UPSTREAM" }}{{ end }}
+            {{- end }}
+            {{- with $pinUpstreams }}
+            - { name: UDP_PIN_UPSTREAMS, value: {{ join " " . | quote }} }
+            {{- end }}
             {{- with .Values.cockpit.trustedProxies }}
             # Proxy networks allowed to set the client address (rate limit key).
             - { name: UDP_TRUSTED_PROXIES, value: {{ join " " . | quote }} }

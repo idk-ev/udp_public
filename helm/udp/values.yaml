@@ -1181,19 +1181,30 @@ cockpit:
   # endpoint – and with maxSurge 0 (spread mode required) the Service was
   # briefly empty (seen as ~3 s of 503 on every route during a rollout).
   minReadySeconds: 10
-  # nginx im Cockpit proxyt /gateway/, /abfahrten und /warnungen.ics intern weiter und löst die
-  # Upstreams zur Laufzeit auf (Gateway-Neustart erzwingt so keinen
-  # Cockpit-Neustart). Diese Namen müssen VOLL QUALIFIZIERT sein: auf Namen, die
-  # nginx über den resolver auflöst, wendet es die search-Domains aus
-  # /etc/resolv.conf nicht an – "apisix" allein bliebe unauflösbar.
-  # Den Resolver selbst ermittelt der Container-Entrypoint aus /etc/resolv.conf.
-  gatewayUpstream: ""     # leer -> apisix.<Release-Namespace>.svc.<global.clusterDomain>:9080
+  # The cockpit nginx proxies /gateway/ to APISIX. Empty -> the chart's
+  # Service, apisix.<Release-Namespace>.svc.<global.clusterDomain>:9080,
+  # pinned to its ClusterIP at container start (pinUpstreams). A value set
+  # here is resolved by nginx at runtime and must be FULLY QUALIFIED: nginx
+  # does not apply the search domains of /etc/resolv.conf to names it
+  # resolves itself – "apisix" alone would not resolve. The container
+  # entrypoint takes the resolver from /etc/resolv.conf.
+  gatewayUpstream: ""
   # Who answers /abfahrten and /warnungen.ics: the connector service.
-  # Empty -> connectors.<Release-Namespace>.svc.<global.clusterDomain>:1880;
-  # host:port only when it runs elsewhere (checked at render time). (The
+  # Empty -> connectors.<Release-Namespace>.svc.<global.clusterDomain>:1880,
+  # pinned like gatewayUpstream; host:port (fully qualified, resolved at
+  # runtime) only when it runs elsewhere (checked at render time). (The
   # former per-endpoint switch cockpit.endpoints between Node-RED and the
   # connector service is gone.)
   connectorsUpstream: ""
+  # true: with an empty gatewayUpstream/connectorsUpstream the cockpit
+  # resolves the chart's Service once at start and proxies to the ClusterIP
+  # (gui/docker/17-udp-upstreams.envsh). It needs no DNS afterwards, so a
+  # cluster DNS pod that moves cannot break the gateway route; every new
+  # connection is still balanced over the current pods. A Service recreated
+  # with a new ClusterIP needs a cockpit restart then. If the name does not
+  # resolve within about 30 s of the start, the container exits and is
+  # restarted. false: nginx resolves the names at runtime.
+  pinUpstreams: true
   # Proxy networks (ingress controller pods / load balancer) whose
   # X-Forwarded-For entries the cockpit trusts when resolving the client
   # address for the per-client rate limit (apisix.rateLimit). Empty -> all

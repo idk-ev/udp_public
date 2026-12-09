@@ -3,40 +3,140 @@
 # © 2024–2026 Thomas Kieß and contributors
 #
 # Sourced by the nginx entrypoint before the templates are rendered: the
-# upstream of /abfahrten and /warnungen.ics (cockpit.conf.template).
+# upstreams of cockpit.conf.template.
 #
-#   UDP_CONNECTORS_UPSTREAM  host:port of the connector service
-#                            (default connectors:1880, the Compose service;
-#                            Kubernetes sets the fully qualified name)
+#   UDP_GATEWAY_UPSTREAM     host:port of APISIX (image default apisix:9080,
+#                            the Compose service; Kubernetes sets the fully
+#                            qualified name)
+#   UDP_CONNECTORS_UPSTREAM  host:port of the connector service, for
+#                            /abfahrten and /warnungen.ics (default
+#                            connectors:1880, the Compose service; Kubernetes
+#                            sets the fully qualified name)
+#   UDP_PIN_UPSTREAMS        space-separated names of the two variables above
+#                            to resolve once, here (default: none)
 #
 # A value that is not host:port stops the container (non-zero exit of the
 # entrypoint) instead of rendering a broken nginx configuration. The check
 # also keeps anything but host:port characters out of it.
+# Both variables are always checked, pinned or not.
+#
+# Unpinned, nginx resolves the host at runtime (resolver directive), so an
+# upstream that comes back with a new address is found again – needed under
+# Compose, where a restarted container gets a new IP.
+# Pinned, the host is resolved once here (getent, IPv4 like nginx' ipv6=off)
+# as an absolute name, i.e. without the search domains of /etc/resolv.conf,
+# exactly like nginx' resolver: with ndots:5 a search domain would otherwise
+# be tried first, and a wildcard record there would be pinned instead of the
+# Service. The variable becomes IP:port, so nginx never queries its resolver for
+# it. Meant for Kubernetes Services (Helm sets the list): the ClusterIP is
+# stable and balances every new connection over the current pods, while
+# nginx keeps one resolver socket per worker for the worker's lifetime – a
+# load balancer that translates the DNS service address at connect() time
+# can leave that socket on a DNS pod that is gone, and every runtime lookup
+# then times out. A host that still does not resolve after UDP_PIN_ATTEMPTS
+# tries (default 10), UDP_PIN_DELAY seconds apart (default 3), stops the
+# container: falling back to runtime resolution would bring that failure back.
 #
 # The former per-endpoint variables UDP_ABFAHRTEN_UPSTREAM and
 # UDP_WARNUNGEN_UPSTREAM (switch between Node-RED and the connector service)
 # are gone; a leftover value is reported and ignored.
-: "${UDP_CONNECTORS_UPSTREAM:=connectors:1880}"
+
 # Exactly one colon, a non-empty host of [0-9A-Za-z._-], a numeric port.
-case "$UDP_CONNECTORS_UPSTREAM" in
-    *[!0-9A-Za-z.:_-]* | *:*:* | :* | *:) udp_valid=no ;;
-    *:*)
-        case "${UDP_CONNECTORS_UPSTREAM##*:}" in
-            *[!0-9]*) udp_valid=no ;;
-            *) udp_valid=yes ;;
-        esac ;;
-    *) udp_valid=no ;;
-esac
-if [ "$udp_valid" != yes ]; then
+udp_is_upstream() {
+    case "$1" in
+        *[!0-9A-Za-z.:_-]* | *:*:* | :* | *:) return 1 ;;
+        *:*)
+            case "${1##*:}" in
+                *[!0-9]*) return 1 ;;
+            esac
+            return 0 ;;
+    esac
+    return 1
+}
+# Dotted quad: digits and exactly three dots, no empty part.
+udp_is_ipv4() {
+    case "$1" in
+        *[!0-9.]* | .* | *. | *..* | *.*.*.*.*) return 1 ;;
+        *.*.*.*) return 0 ;;
+    esac
+    return 1
+}
+
+: "${UDP_CONNECTORS_UPSTREAM:=connectors:1880}"
+if ! udp_is_upstream "$UDP_CONNECTORS_UPSTREAM"; then
     echo "17-udp-upstreams: ERROR: UDP_CONNECTORS_UPSTREAM must be host:port (e.g. connectors:1880), got '$UDP_CONNECTORS_UPSTREAM' - refusing to start" >&2
     exit 1
 fi
 export UDP_CONNECTORS_UPSTREAM
 echo "17-udp-upstreams: UDP_CONNECTORS_UPSTREAM=$UDP_CONNECTORS_UPSTREAM"
+: "${UDP_GATEWAY_UPSTREAM:=apisix:9080}"
+if ! udp_is_upstream "$UDP_GATEWAY_UPSTREAM"; then
+    echo "17-udp-upstreams: ERROR: UDP_GATEWAY_UPSTREAM must be host:port (e.g. apisix:9080), got '$UDP_GATEWAY_UPSTREAM' - refusing to start" >&2
+    exit 1
+fi
+export UDP_GATEWAY_UPSTREAM
+
+# The entrypoint runs with "set -u": an unset variable must not be expanded.
+udp_pin="${UDP_PIN_UPSTREAMS:-}"
+if [ -n "$udp_pin" ]; then
+    udp_attempts="${UDP_PIN_ATTEMPTS:-10}"
+    udp_delay="${UDP_PIN_DELAY:-3}"
+    case "$udp_attempts" in "" | *[!0-9]*) udp_attempts=0 ;; esac
+    case "$udp_delay" in "" | *[!0-9]*) udp_delay=bad ;; esac
+    if [ "$udp_attempts" -lt 1 ] || [ "$udp_delay" = bad ]; then
+        echo "17-udp-upstreams: ERROR: UDP_PIN_ATTEMPTS must be a number >= 1 and UDP_PIN_DELAY whole seconds, got '${UDP_PIN_ATTEMPTS:-}' and '${UDP_PIN_DELAY:-}' - refusing to start" >&2
+        exit 1
+    fi
+    if ! command -v getent >/dev/null 2>&1; then
+        echo "17-udp-upstreams: ERROR: UDP_PIN_UPSTREAMS is set, but there is no getent to resolve with - refusing to start" >&2
+        exit 1
+    fi
+    # No pathname expansion while splitting the list.
+    set -f
+    for udp_name in $udp_pin; do
+        case "$udp_name" in
+            UDP_GATEWAY_UPSTREAM | UDP_CONNECTORS_UPSTREAM) ;;
+            *)
+                echo "17-udp-upstreams: ERROR: UDP_PIN_UPSTREAMS may only name UDP_GATEWAY_UPSTREAM and UDP_CONNECTORS_UPSTREAM, got '$udp_name' - refusing to start" >&2
+                exit 1 ;;
+        esac
+        eval "udp_value=\${$udp_name:-}"
+        if ! udp_is_upstream "$udp_value"; then
+            echo "17-udp-upstreams: ERROR: $udp_name must be host:port, got '$udp_value' - refusing to start" >&2
+            exit 1
+        fi
+        udp_host="${udp_value%:*}"
+        udp_port="${udp_value##*:}"
+        if udp_is_ipv4 "$udp_host"; then
+            echo "17-udp-upstreams: $udp_name=$udp_value is an address already, nothing to pin"
+            continue
+        fi
+        udp_try=1
+        while :; do
+            udp_ip=$(getent ahostsv4 "${udp_host%.}." 2>/dev/null | awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $1; exit }')
+            if [ -n "$udp_ip" ]; then
+                break
+            fi
+            if [ "$udp_try" -ge "$udp_attempts" ]; then
+                echo "17-udp-upstreams: ERROR: cannot resolve $udp_host ($udp_name) to an IPv4 address after $udp_attempts attempts - refusing to start" >&2
+                exit 1
+            fi
+            echo "17-udp-upstreams: $udp_host ($udp_name) does not resolve yet, attempt $udp_try of $udp_attempts, retrying in ${udp_delay}s" >&2
+            sleep "$udp_delay"
+            udp_try=$((udp_try + 1))
+        done
+        eval "$udp_name=\$udp_ip:\$udp_port"
+        export "$udp_name"
+        echo "17-udp-upstreams: $udp_name=$udp_value -> $udp_ip:$udp_port (pinned at start)"
+    done
+    set +f
+fi
+
 for udp_name in UDP_ABFAHRTEN_UPSTREAM UDP_WARNUNGEN_UPSTREAM UDP_NODERED_UPSTREAM; do
     eval "udp_value=\${$udp_name:-}"
     if [ -n "$udp_value" ]; then
         echo "17-udp-upstreams: $udp_name is no longer used (both endpoints go to UDP_CONNECTORS_UPSTREAM), ignored" >&2
     fi
 done
-unset udp_name udp_value udp_valid
+unset udp_name udp_value udp_pin udp_attempts udp_delay udp_host udp_port udp_try udp_ip
+unset -f udp_is_upstream udp_is_ipv4
