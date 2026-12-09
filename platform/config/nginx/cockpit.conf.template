@@ -27,10 +27,14 @@
 #   UDP_PUBLIC_ORIGIN       https://host für /sitemap.xml und /robots.txt (leer
 #                           = aus der Anfrage); ebenfalls 19-udp-public.envsh
 #
-# In Kubernetes MÜSSEN die Upstreams voll qualifiziert sein
-# (apisix.<ns>.svc.cluster.local): nginx wendet auf Namen, die es über den
-# resolver auflöst, die search-Domains aus /etc/resolv.conf NICHT an – "apisix"
-# allein bliebe unauflösbar und jede Gateway-Anfrage liefe in einen 502.
+# nginx resolves both upstreams at runtime (resolver + variable in
+# proxy_pass) unless 17-udp-upstreams.envsh pinned them at start
+# (UDP_PIN_UPSTREAMS, set by Helm for the chart's own Services): then the
+# variable holds IP:port and nginx never queries its resolver for it.
+# Resolved at runtime, a Kubernetes name must be fully qualified
+# (apisix.<ns>.svc.cluster.local): nginx does not apply the search domains of
+# /etc/resolv.conf to names it resolves itself – "apisix" alone would not
+# resolve and every gateway request would end in a 502.
 
 # No nginx version in the Server header and on error pages (both servers).
 server_tokens off;
@@ -637,10 +641,10 @@ server {
     }
 
     # Plattform-APIs über das API-Gateway (APISIX).
-    # Resolver + Variable im proxy_pass: der Upstream wird zur Laufzeit
-    # aufgelöst, damit Neustarts des Gateways keinen Cockpit-Neustart
-    # erfordern (ohne die Variable würde nginx beim Start hart scheitern,
-    # wenn APISIX gerade nicht läuft).
+    # Resolver + variable in proxy_pass: a name is resolved at request time
+    # (cached 10 s), not at load time – nginx starts while APISIX is down and
+    # follows a new address (Compose) without a restart. A pinned upstream
+    # (IP:port, see the header) never reaches the resolver.
     resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
 
     # The cockpit's component probe (gui/src/api.ts) asks Orion-LD for its

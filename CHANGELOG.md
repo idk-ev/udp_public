@@ -2,6 +2,13 @@
 
 Chronik der Veröffentlichungen (neueste zuerst). Details: `git log`.
 
+## Unveröffentlicht
+
+- Cockpit in Kubernetes: löst die Services von APISIX und Konnektordienst einmal
+  beim Start auf und spricht die ClusterIP an (`cockpit.pinUpstreams`). Ein
+  umgezogener CoreDNS-Pod legt das Gateway nicht mehr über einen veralteten
+  DNS-Socket von nginx lahm; Compose löst weiter zur Laufzeit auf.
+
 ## 1.5.4 — Verwaltungsoberfläche, Betriebsfixes
 
 ### Verwaltungsoberfläche

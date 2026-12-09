@@ -111,6 +111,7 @@ Ingress-Pfad – es bleibt keine Route stehen, die ins Leere zeigt.
 | `cockpit.branding.favicon` | leer | Favicon aller Seiten (`/favicon`): `data` (base64, ≤ 64 KiB), `type` (PNG/SVG/ICO); leer → Plattform-Icon |
 | `cockpit.gatewayUpstream` | `""` | FQDN von APISIX für den nginx-Proxy im Cockpit (leer → `apisix.<ns>.svc.cluster.local:9080`) |
 | `cockpit.connectorsUpstream` | `""` | wer `/abfahrten` und `/warnungen.ics` beantwortet (leer → `connectors.<ns>.svc.cluster.local:1880`); `cockpit.endpoints` gibt es nicht mehr |
+| `cockpit.pinUpstreams` | `true` | bei leerem `gatewayUpstream`/`connectorsUpstream` löst das Cockpit den Service-Namen einmal beim Start auf und spricht die ClusterIP an (kein DNS zur Laufzeit); `false` → nginx löst zur Laufzeit auf |
 | `connectors.enabled` | `true` | Konnektordienst: die Ingestion (eine Replik, `Recreate`); `false` nur zusammen mit `connectors.disableIngestion: true` |
 | `connectors.image` | `udp-connectors` | Image des Konnektordienstes samt Registry |
 | `connectors.hystreetApiToken` / `.hystreetExistingSecret` | `""` | hystreet-Token bzw. vorhandenes Secret (Schlüssel `HYSTREET_API_TOKEN`), genau eines; `nodeRed.hystreet*` wird weiter gelesen |

@@ -627,11 +627,19 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 kubectl -n udp get networkpolicy
 ```
 
+Mit leerem `cockpit.gatewayUpstream`/`cockpit.connectorsUpstream` löst das
+Cockpit die eigenen Services beim Start einmal auf und spricht danach die
+ClusterIP an (`cockpit.pinUpstreams`, Log `… -> <IP>:<Port> (pinned at
+start)`); zur Laufzeit braucht es dafür kein DNS. Wird ein Service gelöscht und
+neu angelegt (neue ClusterIP), das Cockpit neu starten – bis dahin geht sein
+Verkehr an die alte, wieder frei vergebene ClusterIP (in einem geteilten Cluster
+kann sie ein anderer Service erhalten; `networkPolicies.strictEgress` begrenzt
+das).
 Liefert `/gateway/…` einen 502, obwohl `/ngsi-ld/…` funktioniert, löst der
-nginx im Cockpit den Upstream nicht auf: `cockpit.gatewayUpstream` muss ein
-**voll qualifizierter** Servicename sein (`apisix.<ns>.svc.cluster.local:9080`).
-nginx wendet auf Namen, die es über den `resolver` auflöst, die `search`-Domains
-aus `/etc/resolv.conf` nicht an.
+nginx im Cockpit einen eigenen Upstream nicht auf: `cockpit.gatewayUpstream`
+muss ein **voll qualifizierter** Servicename sein
+(`apisix.<ns>.svc.cluster.local:9080`). nginx wendet auf Namen, die es über den
+`resolver` auflöst, die `search`-Domains aus `/etc/resolv.conf` nicht an.
 Prüfen, dass die Segmentierung greift (sollte **scheitern**, wenn Policies
 durchgesetzt werden – Cockpit darf die DB nicht erreichen):
 ```bash
@@ -1267,6 +1275,7 @@ Das Monitoring hat ein eigenes Release und wird separat entfernt
 | Keycloak startet nicht | DB `keycloak` nicht angelegt → Postgres-Init-Logs prüfen (`kubectl logs sts/timescale`). |
 | `timescale` `CrashLoopBackOff`, Log „extension timescaledb is not available“ | Falsches Image. `timescale.image` muss `ghcr.io/idk-ev/udp/postgres-timescale-oss` sein, nicht `postgis/postgis`. |
 | `/gateway/…` → 502, `/ngsi-ld/…` läuft | `cockpit.gatewayUpstream` ist kein FQDN (siehe Abschnitt 9). |
+| Cockpit startet nicht, Log „17-udp-upstreams: ERROR: cannot resolve …“ | Der Service-Name war beim Start rund 30 s lang nicht auflösbar (Cluster-DNS nicht erreichbar, NetworkPolicy für DNS, Service fehlt). Der Container startet neu, bis es klappt; Cluster-DNS prüfen. |
 | Login leitet auf `localhost` statt auf die Plattform | Cockpit läuft mit der Compose-Konfiguration aus dem Image. `kubectl -n udp get cm cockpit-config -o jsonpath='{.data.config\.js}'` prüfen und ob der Pod sie unter `/usr/share/nginx/html/config.js` gemountet hat; `ingress.host` bzw. `cockpit.publicUrl` müssen den öffentlichen Hostnamen nennen. |
 | Keycloak: „Invalid parameter: redirect_uri“ | Die Redirect-URIs des Clients `udp-cockpit` passen nicht zum Host. Der Realm-Import setzt sie beim **ersten** Start aus `ingress.host`; bei einer bestehenden Keycloak-DB in der Admin-Konsole nachziehen (Clients → udp-cockpit → Valid redirect URIs) oder den Realm löschen und Keycloak neu starten. Zusätzliche URIs: `keycloakApp.extraRedirectUris`. |
 | CKAN `CrashLoopBackOff` | DB `ckan`/`ckan_datastore` oder Benutzer `ckan_ro` fehlt → Postgres-Init lief nicht durch; Solr/Valkey erreichbar? (`kubectl logs deploy/ckan`). |

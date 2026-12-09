@@ -46,7 +46,8 @@ RUN sed -i 's/^\(\s*worker_connections\s*\)1024;/\14096;/' /etc/nginx/nginx.conf
  && grep -q 'worker_connections *4096;' /etc/nginx/nginx.conf
 # Trusted proxy networks for the client address (UDP_TRUSTED_PROXIES).
 COPY --chmod=755 gui/docker/16-udp-realip.envsh /docker-entrypoint.d/16-udp-realip.envsh
-# Upstream of /abfahrten and /warnungen.ics (the connector service), checked.
+# Upstreams (APISIX, connector service): checked, optionally pinned to their
+# address at start (UDP_PIN_UPSTREAMS).
 COPY --chmod=755 gui/docker/17-udp-upstreams.envsh /docker-entrypoint.d/17-udp-upstreams.envsh
 # Access rule of /dashboard.html: basic auth if an htpasswd file is mounted at
 # /etc/nginx/udp-auth/htpasswd, else 404.
@@ -65,9 +66,10 @@ ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
 # Nur diese Variablen ersetzen lassen – sonst könnte envsubst nginx-eigene
 # Variablen treffen, sobald eine gleichnamige Umgebungsvariable existiert.
 ENV NGINX_ENVSUBST_FILTER=^(UDP_|NGINX_LOCAL_RESOLVERS)
-# Vorbelegung für Docker/Compose (kurze Servicenamen). Kubernetes überschreibt
-# beide: nginx wendet auf Namen, die es über den resolver auflöst, die
-# search-Domains nicht an und braucht daher voll qualifizierte Servicenamen.
+# Defaults for Docker/Compose (short service names), resolved by nginx at
+# runtime – no UDP_PIN_UPSTREAMS here, a restarted Compose container gets a
+# new IP. Kubernetes (Helm) sets fully qualified names, which nginx' resolver
+# needs (no search domains), and pins the chart's own Services at start.
 ENV UDP_GATEWAY_UPSTREAM=apisix:9080 \
     UDP_CONNECTORS_UPSTREAM=connectors:1880
 EXPOSE 8080
